@@ -504,6 +504,10 @@ function GlobalStyle() {
       .rw-o5 { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
       .rw-o6 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; justify-content: flex-end; }
       .rw-sub1 { padding-left: 16px; }
+      .rw-waitgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 28px; }
+      @media (min-width: 1000px) { .rw-waitgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+      .rw-wait { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid #EEEDE8; cursor: pointer; }
+      .rw-wait:first-of-type { border-top: none; }
       .rw-s1 { flex: 1 1 170px; min-width: 0; }
       .rw-s2 { flex: 1 1 190px; min-width: 0; }
       .rw-s3 { flex: 2 1 240px; min-width: 0; }
@@ -2099,6 +2103,54 @@ function SortControl({ value, dir, options, onKey, onDir, testid }) {
   );
 }
 // "Do next" on the Today page: every job and order that is waiting on someone, most urgent first.
+// Today's main view: who is waiting on us, in three plain lists. Click a line to open it.
+function WaitingBoard({ services, orders, accessories, onOpen }) {
+  const real = (r) => { const c = String(r.customer || "").trim(); return c && !/^(shop\s*)?stock$/i.test(c); };
+  const byEta = (a, b) => String(a.eta || "9999").localeCompare(String(b.eta || "9999")) || String(a.customer || "").localeCompare(String(b.customer || ""));
+  const bikes = orders.filter((o) => !o.archived && real(o) && !isHere(o.status)).sort(byEta);
+  const parts = accessories.filter((a) => !a.archived && real(a) && a.status !== "Received").sort(byEta);
+  const jobs = services.filter((x) => !x.archived && x.status === "Awaiting Parts").sort((a, b) => String(a.bookedDate || "9999").localeCompare(String(b.bookedDate || "9999")));
+  const eta = (r) => {
+    const late = r.eta && isPastDate(r.eta);
+    return <span data-testid="wait-eta" style={{ fontSize: 12.5, fontWeight: 700, color: late ? "#C1483A" : r.eta ? "#3F4248" : "#B26A00", whiteSpace: "nowrap" }}>{r.eta ? "ETA " + formatAURel(r.eta) + (late ? " ⚠" : "") : "No ETA"}</span>;
+  };
+  const line = (key, kind, rec, what, right) => (
+    <div key={key} className="rodi-row rw-wait" data-testid="wait-row" role="button" tabIndex={0} onClick={() => onOpen(kind, rec)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(kind, rec); }}>
+      <div style={{ minWidth: 0, flex: "1 1 auto" }}>
+        <div data-testid="cust-name" style={{ ...CUSTOMER_NAME_STYLE, fontSize: 14.5 }}>{rec.customer || "—"}</div>
+        <div style={{ fontSize: 13, color: "#3F4248", overflowWrap: "anywhere" }}>{what}</div>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flex: "0 0 auto" }}>{right}</div>
+    </div>
+  );
+  const pill = (label, color) => <span style={{ fontSize: 11.5, fontWeight: 700, color: shadeHex(color || "#3F4248", 0.45), background: tintOf(color || "#8A8C82", "30"), borderRadius: 999, padding: "2px 9px", whiteSpace: "nowrap" }}>{label}</span>;
+  const col = (testid, title, color, rows, empty) => (
+    <section className="rw-list" data-testid={testid} style={{ padding: 0, overflow: "hidden", alignSelf: "start" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 16px 13px 12px", background: tintOf(color, "40"), borderLeft: "7px solid " + color, borderBottom: "1px solid #E2E1DC" }}>
+        <h3 className="rodi-display" style={{ margin: 0, fontSize: 16.5, lineHeight: 1.15, letterSpacing: "0.03em", textTransform: "uppercase", color: shadeHex(color, 0.55) }}>{title}</h3>
+        <span style={{ marginLeft: "auto", fontSize: 14, fontWeight: 800, color: "#fff", background: shadeHex(color, 0.25), borderRadius: 999, padding: "2px 10px" }}>{rows.length}</span>
+      </div>
+      {rows.length === 0 ? <div style={{ padding: "18px 16px", fontSize: 13.5, color: "#8B9086" }}>{empty}</div> : rows}
+    </section>
+  );
+  return (
+    <div className="rw-waitgrid" data-testid="waiting-board">
+      {col("wait-bikes", "Customers awaiting bike order", "#33506B", bikes.map((o) => line("o" + o.id, "order", o,
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BrandTag name={o.brand} />{[o.type, o.colour, (Number(o.qty) || 1) > 1 && "×" + o.qty].filter(Boolean).join(" · ")}</span>,
+        <React.Fragment>{pill(o.status, ORDER_COLORS[o.status])}{eta(o)}</React.Fragment>)), "Nobody is waiting on a bike.")}
+      {col("wait-parts", "Customers awaiting parts / accessories", "#7C5CBF", parts.map((a) => line("a" + a.id, "accessory", a,
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BrandTag name={a.brand} />{[a.type, (Number(a.qty) || 1) > 1 && "×" + a.qty].filter(Boolean).join(" · ")}</span>,
+        <React.Fragment>{pill(a.status, ACCESSORY_COLORS[a.status])}{eta(a)}</React.Fragment>)), "Nobody is waiting on parts or accessories.")}
+      {col("wait-jobs", "Customers awaiting parts on jobs", "#B5493C", jobs.map((x) => {
+        const part = partFor(x, accessories);
+        const note = jobNoteOf(x.notes);
+        return line("s" + x.id, "service", x,
+          <span><BikeLabel bike={x.bike} />{part ? <span style={{ display: "block", color: "#5A5D64" }}>Waiting on {[part.brand, part.type].filter(Boolean).join(" ")}</span> : (note || x.serviceType) ? <span style={{ display: "block", color: "#5A5D64", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{note || x.serviceType}</span> : null}</span>,
+          part ? <React.Fragment>{pill(part.status, ACCESSORY_COLORS[part.status])}{eta(part)}</React.Fragment> : <span style={{ fontSize: 12.5, fontWeight: 700, color: "#B26A00", whiteSpace: "nowrap" }}>No parts order linked</span>);
+      }), "No jobs are waiting on parts.")}
+    </div>
+  );
+}
 function DoNext({ services, orders, accessories, rentals, onServiceStep, onOrderStep, onRentalStep, onOpen, goTo }) {
   const items = [];
   const seenGroups = new Set();
@@ -3801,7 +3853,7 @@ function DashboardTab({ orders, services, accessories, checklistItems, onAddChec
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
         <div>
           <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: "0.14em", color: "#8A8C82", textTransform: "uppercase" }}>{new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })}</div>
-          <h2 className="rodi-display" style={{ fontSize: 38, margin: "6px 0 0", letterSpacing: "-0.02em" }}>What needs doing</h2>
+          <h2 className="rodi-display" style={{ fontSize: 38, margin: "6px 0 0", letterSpacing: "-0.02em" }}>Customers waiting</h2>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button onClick={onExport} className="rodi-btn" style={{
@@ -3819,7 +3871,7 @@ function DashboardTab({ orders, services, accessories, checklistItems, onAddChec
         </div>
       </div>
 
-      <DoNext services={activeServices} orders={activeOrders} accessories={activeAccessories} rentals={rentals} onServiceStep={onServiceStep} onOrderStep={onOrderStep} onRentalStep={onRentalStep} onOpen={onOpen} goTo={goTo} />
+      <WaitingBoard services={activeServices} orders={activeOrders} accessories={activeAccessories} onOpen={onOpen} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 16, marginBottom: 28 }}>
         <div onClick={() => goTo("orders", "week")} style={{ cursor: "pointer" }}>
           <StatCard icon={<Package size={18} />} label="Arriving this week" value={ordersThisWeek.length} color="#33506B" />
