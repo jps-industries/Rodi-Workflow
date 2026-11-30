@@ -159,6 +159,9 @@ const ORDER_STATUSES = ["Pre-ordered", "Ordered", "In Transit", "Received", "Sho
 // "Shop floor" = a bike that was already in the shop and never came in on an order. For every step after
 // arrival (assembly, telling the customer, hand-over) it behaves exactly like "Received".
 function isHere(status) { return status === "Received" || status === "Shop floor"; }
+// "Needs assembly" lists only count bikes assigned to a customer; shop stock can wait.
+function hasCustomer(r) { const c = String((r && r.customer) || "").trim(); return !!c && !/^(shop\s*)?stock$/i.test(c); }
+function needsAssemblyNow(o) { return isHere(o.status) && o.assemblyStatus !== "Assembled" && hasCustomer(o); }
 const SERVICE_STATUSES = ["Booked", "In Progress", "Awaiting Parts", "Ready for Pickup", "Completed"];
 const ACCESSORY_STATUSES = ["Pre-ordered", "Ordered", "In Transit", "Received"];
 const PAYMENT_STATUSES = ["Not paid", "Deposit only", "Full Payment"];
@@ -1661,7 +1664,7 @@ function orderQuickMatch(o, quick) {
   if (!quick) return true;
   if (quick === "overdue") return isPastDate(o.eta) && !isHere(o.status);
   if (quick === "week") return inNext7(o.eta);
-  if (quick === "assembly") return isHere(o.status) && o.assemblyStatus !== "Assembled";
+  if (quick === "assembly") return needsAssemblyNow(o);
   if (quick === "deliveries") return o.fulfillment === "Delivery" && inNext7(o.deliveryDate);
   if (quick === "pickup") return isHere(o.status) && o.fulfillment === "Pickup" && !!o.customer && o.assemblyStatus === "Assembled";
   return true;
@@ -3824,7 +3827,7 @@ function DashboardTab({ orders, services, accessories, checklistItems, onAddChec
   const overdueServices = useMemo(() => activeServices.filter((s) =>
     isPastDate(s.bookedDate) && s.status === "Booked"
   ), [activeServices]);
-  const needsAssembly = useMemo(() => activeOrders.filter((o) => isHere(o.status) && o.assemblyStatus !== "Assembled"), [activeOrders]);
+  const needsAssembly = useMemo(() => activeOrders.filter(needsAssemblyNow), [activeOrders]);
   const overdueAccessories = useMemo(() => activeAccessories.filter((a) => isPastDate(a.eta) && !isHere(a.status)), [activeAccessories]);
   const deliveriesThisWeek = useMemo(() => activeOrders.filter((o) => {
     if (o.fulfillment !== "Delivery") return false;
