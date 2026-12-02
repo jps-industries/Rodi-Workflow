@@ -155,7 +155,8 @@ const Zap = ({ size = 16, color = "currentColor" }) => <svg width={size} height=
 const STORAGE_KEY = "rodi-tracker-data";
 
 
-const ORDER_STATUSES = ["Pre-ordered", "Ordered", "In Transit", "Received", "Shop floor"];
+// "To be ordered" = sold or wanted, but not yet placed with the supplier. Its next step is straight to "Ordered".
+const ORDER_STATUSES = ["To be ordered", "Pre-ordered", "Ordered", "In Transit", "Received", "Shop floor"];
 // "Shop floor" = a bike that was already in the shop and never came in on an order. For every step after
 // arrival (assembly, telling the customer, hand-over) it behaves exactly like "Received".
 function isHere(status) { return status === "Received" || status === "Shop floor"; }
@@ -163,7 +164,7 @@ function isHere(status) { return status === "Received" || status === "Shop floor
 function hasCustomer(r) { const c = String((r && r.customer) || "").trim(); return !!c && !/^(shop\s*)?stock$/i.test(c); }
 function needsAssemblyNow(o) { return isHere(o.status) && o.assemblyStatus !== "Assembled" && hasCustomer(o); }
 const SERVICE_STATUSES = ["Booked", "In Progress", "Awaiting Parts", "Ready for Pickup", "Completed"];
-const ACCESSORY_STATUSES = ["Pre-ordered", "Ordered", "In Transit", "Received"];
+const ACCESSORY_STATUSES = ["To be ordered", "Pre-ordered", "Ordered", "In Transit", "Received"];
 const PAYMENT_STATUSES = ["Not paid", "Deposit only", "Full Payment"];
 // Flip to true to bring the Stock pricing tab back (all code and data are kept).
 const SHOW_STOCK_PRICING = false;
@@ -175,6 +176,7 @@ const FULFILLMENT_METHODS = ["Pickup", "Delivery"];
 const ASSEMBLY_STATUSES = ["For Assembly", "Assembled"];
 
 const ORDER_COLORS = {
+  "To be ordered": "#B5493C",
   "Pre-ordered": "#7C5CBF",
   "Ordered": "#D98B3D",
   "In Transit": "#3A7CA5",
@@ -189,6 +191,7 @@ const SERVICE_COLORS = {
   "Completed": "#4C9A6A",
 };
 const ACCESSORY_COLORS = {
+  "To be ordered": "#B5493C",
   "Pre-ordered": "#7C5CBF",
   "Ordered": "#D98B3D",
   "In Transit": "#3A7CA5",
@@ -237,6 +240,7 @@ function formatAURel(dateStr) {
 
 // Returns the status that follows `current` in `list`, or null if it's already last (or not found).
 function nextStatus(current, list) {
+  if (current === "To be ordered" && list.indexOf("Ordered") > -1) return "Ordered"; // placing it with the supplier skips "Pre-ordered"
   const idx = list.indexOf(current);
   if (idx === -1 || idx === list.length - 1) return null;
   return list[idx + 1];
@@ -1759,6 +1763,7 @@ function orderStep(o, kind) {
     const next = nextStatus(o.status, list);
     if (!next) return null;
     const late = isPastDate(o.eta);
+    if (o.status === "To be ordered") return { act: "advance", label: "Mark ordered", urgent: true, why: "Not ordered from the supplier yet." };
     return { act: "advance", label: "Mark " + next.toLowerCase(), urgent: late, why: late ? "Overdue. Was due " + formatAU(o.eta) + ". Chase the supplier or mark it " + next.toLowerCase() + "." : o.eta ? "Due " + String(formatAURel(o.eta)).toLowerCase() + "." : "No arrival date yet." };
   }
   if (kind === "order" && o.assemblyStatus !== "Assembled") return { act: "assembled", label: "Mark assembled", why: "Arrived. Needs assembly." };
@@ -4714,13 +4719,13 @@ function RodiTracker() {
     const inShop = kind === "pickup" || kind === "delivery"; // already here: hand over or send out
     if (kind === "stock") { setFlow({ type: "webstock", wo: wo.id, line: line.id }); return; }
     if (kind === "part") {
-      const rec = { ...emptyAccessory(), ...webBase(wo, line), brand: m.brand, type: (m.type + (line.variant ? " " + String(line.variant).toUpperCase() : "")).trim(), paymentOwing: "Full Payment", date: todayISO() };
+      const rec = { ...emptyAccessory(), ...webBase(wo, line), brand: m.brand, type: (m.type + (line.variant ? " " + String(line.variant).toUpperCase() : "")).trim(), paymentOwing: "Full Payment", status: "To be ordered" };
       webMark(wo, line, { kind: "part", rec: rec.id });
       setDrawer({ type: "accessory", data: rec });
       return;
     }
     // bike on order, or a bike already in the shop that just needs handing over
-    const rec = { ...emptyOrder(), ...webBase(wo, line), brand: m.brand, type: m.type, colour: String(line.variant || "").toUpperCase(), payment: "Full Payment", fulfillment: kind === "pickup" ? "Pickup" : kind === "delivery" ? "Delivery" : pickup ? "Pickup" : "Delivery", status: inShop ? "Shop floor" : "Pre-ordered", orderDate: inShop ? "" : todayISO() };
+    const rec = { ...emptyOrder(), ...webBase(wo, line), brand: m.brand, type: m.type, colour: String(line.variant || "").toUpperCase(), payment: "Full Payment", fulfillment: kind === "pickup" ? "Pickup" : kind === "delivery" ? "Delivery" : pickup ? "Pickup" : "Delivery", status: inShop ? "Shop floor" : "To be ordered", orderDate: "" };
     webMark(wo, line, { kind, rec: rec.id });
     setDrawer({ type: "order", data: rec });
   };
