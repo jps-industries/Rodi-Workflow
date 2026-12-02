@@ -2514,7 +2514,7 @@ function HistoryTab({ entries }) {
 }
 
 // ---- Shared context: lets deep components (forms, cards) open the history / job-card popups ----
-const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, textCustomer: null, trackOrder: null });
+const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, textCustomer: null, trackOrder: null, changeLog: [] });
 
 const STALE = { partsDays: 5, progressDays: 7, readyDays: 7, overdueDays: 7, uncollectedDays: 3 };
 function ageDays(dateStr) { const n = daysFromToday(dateStr); return n === null ? null : -n; }
@@ -2786,6 +2786,26 @@ function CustomerHistoryModal({ customer, records, profiles, onSaveProfile, onOp
   );
   const sec = (label, n) => <h4 style={{ fontSize: 12.5, color: "#565C54", margin: "14px 0 4px 0", textTransform: "uppercase" }}>{label} ({n})</h4>;
   const total = ords.length + svcs.length + accs.length;
+  // Every text this customer has been sent: from their jobs' logs, and from the Customers tab (kept in History).
+  const ctx = React.useContext(AppCtx);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const texts = [];
+  svcs.forEach((x) => parseLog(x.notes).forEach((e, i) => {
+    const up = e.text.toUpperCase();
+    if (up.indexOf("TEXT SENT") < 0) return;
+    const m = e.stamp.match(/^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}:\d{2})$/);
+    const own = up.indexOf("TEXT SENT:") === 0;
+    const kind = own ? "" : up.indexOf("CONFIRMATION") === 0 ? "Booking confirmation" : up.indexOf("PICKUP REMINDER") === 0 ? "Pick-up reminder" : up.indexOf("REMINDER") === 0 ? "Day-before booking reminder" : up.indexOf("READY") > -1 ? "Ready for pick up" : e.text;
+    texts.push({ key: x.id + ":" + i, sort: m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}` : "", when: e.stamp, body: own ? e.text.slice(10).trim() : kind, auto: !own, about: x.bike || "", who: "" });
+  }));
+  (ctx.changeLog || []).forEach((e) => {
+    if (e.tableName !== "customers" || e.action !== "texted" || !name || low(e.label) !== name) return;
+    const d = new Date(e.at);
+    const ok = !isNaN(d.getTime());
+    texts.push({ key: e.id, sort: ok ? `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}` : "", when: ok ? `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : "", body: String(e.summary || "").replace(/^text sent:\s*/i, ""), auto: false, about: "", who: e.who || "" });
+  });
+  texts.sort((a, b) => b.sort.localeCompare(a.sort));
+  const canText = !isNew && ctx.textCustomer && auMobile(details.phone);
   return (
     <div data-testid="customer-history" onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 55, background: "rgba(25,27,24,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, overflowY: "auto" }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", border: "none", borderRadius: 22, padding: 18, width: "100%", maxWidth: 580, maxHeight: "90vh", overflowY: "auto", boxSizing: "border-box", boxShadow: "0 12px 40px rgba(0,0,0,0.3)" }}>
@@ -2795,6 +2815,7 @@ function CustomerHistoryModal({ customer, records, profiles, onSaveProfile, onOp
             <div style={{ marginTop: 6 }}><CategoryBadges cats={(() => { const c = []; if (svcs.length) c.push("Servicing"); if (ords.some((o) => o.payment !== "Warranty") || accs.some((a) => a.paymentOwing !== "Warranty")) c.push("Sales"); if (ords.some((o) => o.payment === "Warranty") || accs.some((a) => a.paymentOwing === "Warranty")) c.push("Warranty"); return c; })()} /></div>
             <div style={{ fontSize: 13, color: "#565C54", marginTop: 4 }}>{total} record{total === 1 ? "" : "s"} in total ({ords.length} orders, {svcs.length} services, {accs.length} accessories)</div>
           </div>
+          {canText && <button type="button" data-testid="profile-text" className="rodi-btn rw-btn ghost" style={{ minHeight: 36 }} onClick={() => ctx.textCustomer({ name: customer.name, phone: details.phone })}>Text</button>}
           <IconBtn onClick={onClose} title="Close history"><X size={14} /></IconBtn>
         </div>
 
@@ -2820,6 +2841,14 @@ function CustomerHistoryModal({ customer, records, profiles, onSaveProfile, onOp
 
         <div style={{ fontSize: 12, color: "#8B9086", marginTop: 10 }}>History includes archived records. Opening a record closes any form you have open.</div>
         {total === 0 && <p style={{ color: "#8B9086", fontSize: 14 }}>No orders or services for this customer yet.</p>}
+        {!isNew && sec("Texts sent", texts.length)}
+        {!isNew && texts.length === 0 && <div data-testid="texts-none" style={{ fontSize: 13.5, color: "#8B9086", padding: "4px 0 8px" }}>No texts sent to this customer yet.</div>}
+        {texts.map((t) => (
+          <div key={t.key} data-testid="text-history-row" style={{ borderBottom: "1px solid #EFEFEA", padding: "8px 0" }}>
+            <div style={{ fontSize: 14, fontWeight: t.auto ? 600 : 500, color: "#191B18", overflowWrap: "anywhere" }}>{t.auto ? t.body + " (automatic wording)" : "“" + t.body + "”"}</div>
+            <div style={{ fontSize: 12, color: "#8B9086", marginTop: 2 }}>{[t.when, t.about && "job: " + t.about, t.who && "sent by " + t.who].filter(Boolean).join(" · ")}</div>
+          </div>
+        ))}
         {ords.length > 0 && sec("Orders", ords.length)}
         {ords.map((o) => <Row key={o.id} kind="order" rec={o} title={`${o.brand} ${o.type}`.trim() + (o.colour ? ` — ${o.colour}` : "")} date={o.orderDate || o.eta} color={ORDER_COLORS[o.status]} />)}
         {svcs.length > 0 && sec("Services", svcs.length)}
@@ -4724,7 +4753,7 @@ function RodiTracker() {
     });
   }, [orders, services, accessories, pricing]);
 
-  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), textCustomer: (c) => setFlow({ type: "textcust", name: c.name, phone: c.phone }), trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
+  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), textCustomer: (c) => setFlow({ type: "textcust", name: c.name, phone: c.phone }), changeLog, trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
 
   return (
     <AppCtx.Provider value={ctxValue}>
