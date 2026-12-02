@@ -2324,9 +2324,9 @@ function CustomTextSheet({ service, onSend, onClose }) {
   const clean = tidyCustomText(msg);
   const empty = clean.length < 3 || clean === ("Hey " + who + ",");
   return (
-    <FlowSheet testid="custom-text-sheet" title={"Text " + who} sub={<BikeLabel bike={service.bike} />} onClose={onClose}>
+    <FlowSheet testid="custom-text-sheet" title={"Text " + who} sub={service.noJob ? <span>{service.customer}</span> : <BikeLabel bike={service.bike} />} onClose={onClose}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        {CUSTOM_TEXT_STARTERS.map(([label, text]) => (
+        {(service.noJob ? [] : CUSTOM_TEXT_STARTERS).map(([label, text]) => (
           <button key={label} type="button" data-testid="custom-text-starter" className="rodi-btn" onClick={() => setMsg("Hey " + who + ", " + text.replace("{bike}", bike) + " Cheers, Rodi crew.")} style={{ minHeight: 34, padding: "0 12px", borderRadius: 999, border: "1.5px solid #D8D7D0", background: "#fff", font: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>{label}</button>
         ))}
       </div>
@@ -2514,7 +2514,7 @@ function HistoryTab({ entries }) {
 }
 
 // ---- Shared context: lets deep components (forms, cards) open the history / job-card popups ----
-const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, trackOrder: null });
+const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, textCustomer: null, trackOrder: null });
 
 const STALE = { partsDays: 5, progressDays: 7, readyDays: 7, overdueDays: 7, uncollectedDays: 3 };
 function ageDays(dateStr) { const n = daysFromToday(dateStr); return n === null ? null : -n; }
@@ -2677,6 +2677,7 @@ function buildCustomers(records, profiles) {
 }
 
 function CustomersTab({ customers, onOpen, onAdd }) {
+  const textCustomer = React.useContext(AppCtx).textCustomer;
   const [q, setQ] = useState("");
   const [dir, setDir] = useState("asc");
   const [catFilter, setCatFilter] = useState({});
@@ -2724,15 +2725,21 @@ function CustomersTab({ customers, onOpen, onAdd }) {
               <SortableHeader label="Customer" sortKey="name" activeKey="name" dir={dir} onSort={() => setDir((d) => (d === "asc" ? "desc" : "asc"))} />
               <SortableHeader label="Phone" sortKey={null} />
               <SortableHeader label="Category" sortKey={null} />
+              <th style={{ width: 1 }}><span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Text</span></th>
             </tr>
           </thead>
           <tbody>
-            {list.length === 0 && <tr><td colSpan={3} style={{ padding: 28, textAlign: "center", color: "#8B9086", fontSize: 14 }}>No customers match.</td></tr>}
+            {list.length === 0 && <tr><td colSpan={4} style={{ padding: 28, textAlign: "center", color: "#8B9086", fontSize: 14 }}>No customers match.</td></tr>}
             {list.map((c) => (
               <tr key={c.key} className="rodi-row" data-testid="customer-row" onClick={() => onOpen({ name: c.name, phone: c.phone })} style={{ borderBottom: "1px solid #EFEFEA", cursor: "pointer" }}>
                 <td style={{ padding: "9px 10px", fontWeight: 700 }}>{c.name}</td>
                 <td style={{ padding: "9px 10px", fontSize: 13 }}>{c.phone || "—"}</td>
                 <td style={{ padding: "9px 10px" }}><CategoryBadges cats={c.categories} /></td>
+                <td style={{ padding: "5px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+                  {textCustomer && (auMobile(c.phone)
+                    ? <button type="button" data-testid="customer-text" className="rodi-btn rw-btn ghost" title={"Text " + c.name} onClick={(e) => { e.stopPropagation(); textCustomer(c); }} style={{ minHeight: 34 }}>Text</button>
+                    : <span data-testid="customer-notext" title={c.phone ? "Not an Australian mobile number" : "No phone number"} style={{ fontSize: 12, color: "#8B9086" }}>{c.phone ? "No mobile" : "No phone"}</span>)}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -4717,7 +4724,7 @@ function RodiTracker() {
     });
   }, [orders, services, accessories, pricing]);
 
-  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
+  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), textCustomer: (c) => setFlow({ type: "textcust", name: c.name, phone: c.phone }), trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
 
   return (
     <AppCtx.Provider value={ctxValue}>
@@ -4964,6 +4971,15 @@ function RodiTracker() {
           sendServiceText(kind === "nudge" ? "pickup_reminder" : "ready", flowService);
           patchRecord("services", flowService.id, { notes: logWithAdd(flowService.notes, kind === "nudge" ? "PICKUP REMINDER TEXT SENT" : "CUSTOMER TOLD: READY TEXT SENT") }, "edited", kind === "nudge" ? "pickup reminder text sent" : "ready text sent to customer");
           setToast({ id: uid(), text: "Text sent to " + niceFirst(flowService.customer) + "." });
+        }} />
+      )}
+      {flow && flow.type === "textcust" && (
+        <CustomTextSheet service={{ noJob: true, customer: flow.name, phone: flow.phone, bike: "" }} onClose={() => setFlow(null)} onSend={(message) => {
+          const c = { name: flow.name, phone: flow.phone };
+          setFlow(null);
+          sendServiceText("custom", { customer: c.name, phone: c.phone }, message);
+          logChange("customers", { id: "", name: c.name }, "texted", "text sent: " + message);
+          setToast({ id: uid(), text: "Text sent to " + niceFirst(c.name) + "." });
         }} />
       )}
       {flowService && flow.type === "text" && (
