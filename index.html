@@ -507,6 +507,14 @@ function GlobalStyle() {
       .rw-o5 { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
       .rw-o6 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; justify-content: flex-end; }
       .rw-sub1 { padding-left: 16px; }
+      .rw-c1 { flex: 1 1 200px; min-width: 0; }
+      .rw-c2 { flex: 0 1 auto; min-width: 0; }
+      .rw-c3 { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+      .rw-c4 { margin-left: auto; }
+      @media (min-width: 900px) {
+        .rw-crow { display: grid; grid-template-columns: minmax(0, 1.4fr) 250px minmax(0, 2fr) 80px; column-gap: 16px; align-items: center; }
+        .rw-c4 { margin-left: 0; justify-self: end; }
+      }
       .rw-waitgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 28px; }
       @media (min-width: 1000px) { .rw-waitgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
       .rw-wait { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid #EEEDE8; cursor: pointer; }
@@ -2678,6 +2686,17 @@ function buildCustomers(records, profiles) {
 
 function CustomersTab({ customers, onOpen, onAdd }) {
   const textCustomer = React.useContext(AppCtx).textCustomer;
+  const recs = React.useContext(AppCtx).records;
+  // The bikes each customer has had with the shop, from their orders and jobs (archived ones included).
+  const bikesOf = (c) => {
+    const nm = lowTrim(c.name);
+    const seen = {};
+    const out = [];
+    const add = (label) => { const t = String(label || "").trim().replace(/\s+/g, " "); const key = t.toUpperCase(); if (t && !seen[key]) { seen[key] = true; out.push(t); } };
+    recs.orders.forEach((o) => { if (lowTrim(o.customer) === nm) add(`${o.brand || ""} ${o.type || ""}`); });
+    recs.services.forEach((x) => { if (lowTrim(x.customer) === nm) add(x.bike); });
+    return out;
+  };
   const [q, setQ] = useState("");
   const [dir, setDir] = useState("asc");
   const [catFilter, setCatFilter] = useState({});
@@ -2717,34 +2736,37 @@ function CustomersTab({ customers, onOpen, onAdd }) {
             </button>
           );
         })}
+        <button type="button" data-testid="customers-sort" className="rodi-btn rw-btn ghost" title="Change the order" onClick={() => setDir((d) => (d === "asc" ? "desc" : "asc"))} style={{ minHeight: 36, marginLeft: "auto" }}>{dir === "asc" ? "A→Z" : "Z→A"}</button>
       </div>
-      <div className="rodi-scrollbar" style={{ overflowX: "auto", border: "1px solid #E7E4DB", borderRadius: 18, boxShadow: "0 1px 2px rgba(20,20,15,0.04)", background: "#fff" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead>
-            <tr style={{ textAlign: "left", borderBottom: "1px solid #E3E4DD", background: "#FAFAF7" }}>
-              <SortableHeader label="Customer" sortKey="name" activeKey="name" dir={dir} onSort={() => setDir((d) => (d === "asc" ? "desc" : "asc"))} />
-              <SortableHeader label="Phone" sortKey={null} />
-              <SortableHeader label="Category" sortKey={null} />
-              <th style={{ width: 1 }}><span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Text</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.length === 0 && <tr><td colSpan={4} style={{ padding: 28, textAlign: "center", color: "#8B9086", fontSize: 14 }}>No customers match.</td></tr>}
-            {list.map((c) => (
-              <tr key={c.key} className="rodi-row" data-testid="customer-row" onClick={() => onOpen({ name: c.name, phone: c.phone })} style={{ borderBottom: "1px solid #EFEFEA", cursor: "pointer" }}>
-                <td style={{ padding: "9px 10px", fontWeight: 700 }}>{c.name}</td>
-                <td style={{ padding: "9px 10px", fontSize: 13 }}>{c.phone || "—"}</td>
-                <td style={{ padding: "9px 10px" }}><CategoryBadges cats={c.categories} /></td>
-                <td style={{ padding: "5px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
+      <section className="rw-list" data-testid="customer-list">
+        {list.length === 0 && <div style={{ padding: 28, textAlign: "center", color: "#8B9086", fontSize: 14 }}>No customers match.</div>}
+        {list.map((c, idx) => {
+          const letter = (c.name.trim().charAt(0) || "#").toUpperCase();
+          const newLetter = idx === 0 || (list[idx - 1].name.trim().charAt(0) || "#").toUpperCase() !== letter;
+          const bikes = bikesOf(c);
+          return (
+            <React.Fragment key={c.key}>
+              {newLetter && <div data-testid="customer-letter" style={{ margin: idx === 0 ? "0 -20px" : "0 -20px", padding: "6px 20px", background: "#F4F4F0", borderTop: idx === 0 ? "none" : "1px solid #E2E1DC", borderBottom: "1px solid #E2E1DC", borderRadius: idx === 0 ? "19px 19px 0 0" : 0, fontSize: 13, fontWeight: 800, letterSpacing: "0.08em", color: "#5A5D64" }}>{letter}</div>}
+              <div className="rw-row rw-crow rodi-row" data-testid="customer-row" onClick={() => onOpen({ name: c.name, phone: c.phone })} style={{ borderTop: newLetter ? "none" : undefined, padding: "9px 0" }}>
+                <div className="rw-c1">
+                  <div data-testid="cust-name" style={{ ...CUSTOMER_NAME_STYLE, fontSize: 15 }}>{c.name}</div>
+                  <div style={{ fontSize: 13, color: "#5A5D64" }}>{c.phone || "No phone"}</div>
+                </div>
+                <div className="rw-c2"><CategoryBadges cats={c.categories} /></div>
+                <div className="rw-c3" data-testid="customer-bikes">
+                  {bikes.length ? bikes.slice(0, 4).map((bk) => <span key={bk} style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}><BikeLabel bike={bk} /></span>) : <span style={{ fontSize: 12.5, color: "#A3A59C" }}>No bikes on record</span>}
+                  {bikes.length > 4 && <span style={{ fontSize: 12.5, fontWeight: 700, color: "#5A5D64" }}>+{bikes.length - 4} more</span>}
+                </div>
+                <div className="rw-c4" onClick={(e) => e.stopPropagation()}>
                   {textCustomer && (auMobile(c.phone)
-                    ? <button type="button" data-testid="customer-text" className="rodi-btn rw-btn ghost" title={"Text " + c.name} onClick={(e) => { e.stopPropagation(); textCustomer(c); }} style={{ minHeight: 34 }}>Text</button>
-                    : <span data-testid="customer-notext" title={c.phone ? "Not an Australian mobile number" : "No phone number"} style={{ fontSize: 12, color: "#8B9086" }}>{c.phone ? "No mobile" : "No phone"}</span>)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                    ? <button type="button" data-testid="customer-text" className="rodi-btn rw-btn ghost" title={"Text " + c.name} onClick={() => textCustomer(c)} style={{ minHeight: 34 }}>Text</button>
+                    : <span data-testid="customer-notext" title={c.phone ? "Not an Australian mobile number" : "No phone number"} style={{ fontSize: 12, color: "#8B9086" }}>{c.phone ? "No mobile" : ""}</span>)}
+                </div>
+              </div>
+            </React.Fragment>
+          );
+        })}
+      </section>
     </div>
   );
 }
