@@ -507,6 +507,7 @@ function GlobalStyle() {
       .rw-o5 { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
       .rw-o6 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; justify-content: flex-end; }
       .rw-sub1 { padding-left: 16px; }
+      .rw-webline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
       .rw-c1 { flex: 1 1 200px; min-width: 0; }
       .rw-c2 { flex: 0 1 auto; min-width: 0; }
       .rw-c3 { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
@@ -1424,12 +1425,12 @@ function PricingForm({ initial, onSave, onClose }) {
   );
 }
 
-function AccessoryForm({ initial, onSave, onClose }) {
+function AccessoryForm({ initial, isNew, onSave, onClose }) {
   const [form, setForm] = useState(initial);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const upper = (k) => (e) => setForm({ ...form, [k]: e.target.value.toUpperCase() });
   return (
-    <Drawer title={initial.brand || initial.type ? "Edit accessory order" : "New accessory order"} icon={<Boxes size={17} />} onClose={onClose}
+    <Drawer title={(isNew === undefined ? initial.brand || initial.type : !isNew) ? "Edit accessory order" : "New accessory order"} icon={<Boxes size={17} />} onClose={onClose}
       onSubmit={(e) => { e.preventDefault(); onSave(String(form.customer || "").trim() ? form : { ...form, forStock: true }); }}>
       <Field label="Status">
         <select
@@ -1924,6 +1925,7 @@ function OrderRows({ rows, kind, archivedView, groupByStage, onEdit, onStep, onS
   const isOrder = kind === "order";
   const all = React.useContext(AppCtx).records.orders;
   const trackOrder = React.useContext(AppCtx).trackOrder;
+  const archiveMany = React.useContext(AppCtx).archiveMany;
   // Multi-model orders start collapsed to their heading; click the heading to show or hide the models. Remembered per device.
   const [openGroups, setOpenGroups] = usePersisted("orders.openGroups", {});
   const toggleGroup = (g, force) => setOpenGroups((prev) => { const next = { ...(prev || {}) }; if (force === true || (force !== false && !next[g])) next[g] = true; else delete next[g]; return next; });
@@ -2057,6 +2059,9 @@ function OrderRows({ rows, kind, archivedView, groupByStage, onEdit, onStep, onS
           <div className="rw-o5" onClick={(e) => e.stopPropagation()}><StatusMenu label={first.status} color={colors[first.status]} statuses={statuses} onPick={(st) => onSetStatus(first.id, st)} /></div>
           <div className="rw-o6" onClick={(e) => e.stopPropagation()}>
             {!archivedView && !isHere(first.status) && <StepButtons step={orderStep(first, kind)} onRun={(act) => onStep(first, act)} />}
+            {archiveMany && (archivedView
+              ? <button type="button" data-testid="group-restore" className="rodi-btn rw-btn ghost" onClick={() => archiveMany(isOrder ? "orders" : "accessories", u.lines.map((l) => l.id), false)} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><RotateCcw size={14} /> Restore order</button>
+              : u.lines.every((l) => isHere(l.status)) && <button type="button" data-testid="group-archive" className="rodi-btn rw-btn ghost" title="Archive every model on this order" onClick={() => archiveMany(isOrder ? "orders" : "accessories", u.lines.map((l) => l.id), true)} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Archive size={14} /> Archive order</button>)}
             {!archivedView && onAddModel && <button type="button" data-testid="group-add-model" className="rodi-btn rw-btn ghost" onClick={() => { toggleGroup(u.group, true); onAddModel(first); }}>+ Add model</button>}
           </div>
         </div>
@@ -2114,6 +2119,109 @@ function SortControl({ value, dir, options, onKey, onDir, testid }) {
   );
 }
 // "Do next" on the Today page: every job and order that is waiting on someone, most urgent first.
+// ---------- Web orders (paid Rodi Electric Shopify orders, copied in by the Zapier workflow) ----------
+const WEB_ACTIONS = { bike: "Bike order created", part: "Parts order created", stock: "Allocated from stock", pickup: "Pick up organised", delivery: "Delivery organised", shipped: "Shipped", none: "No action needed" };
+function webPhone(v) { const m = String(v || "").replace(/[^\d+]/g, "").match(/^(?:\+?61|0)(\d{9})$/); return m ? "0" + m[1] : String(v || "").trim(); }
+function webIsPickup(wo) { return /rodi electric|pick ?up|collect/i.test(wo.shipping || "") || !wo.address; }
+// "DHZ 6000 Evader" sold by DHZ -> brand DHZ, model 6000 EVADER
+function webModel(line) {
+  const vendor = String(line.vendor || "").trim();
+  let title = String(line.title || "").trim();
+  if (vendor && title.toUpperCase().indexOf(vendor.toUpperCase() + " ") === 0) title = title.slice(vendor.length).trim();
+  return { brand: vendor.toUpperCase(), type: title.toUpperCase() };
+}
+// What has been done with one line of a web order. A record the action created only counts once it is saved.
+function webLineState(wo, line, orders, accessories) {
+  const h = (wo.handled || {})[line.id];
+  if (!h) return null;
+  if (h.kind === "none" || h.kind === "shipped") return h;
+  const made = h.kind === "part" ? accessories.some((a) => a.id === h.rec) : orders.some((o) => o.id === h.rec);
+  return made ? h : null;
+}
+function webOrderOpen(wo, orders, accessories) {
+  return !wo.done && (wo.items || []).some((l) => !webLineState(wo, l, orders, accessories));
+}
+function WebOrdersInbox({ webOrders, orders, accessories, onAct, onUndo, onDismiss }) {
+  const open = webOrders.filter((w) => webOrderOpen(w, orders, accessories)).sort((a, b) => String(b.placedAt || b.createdAt || "").localeCompare(String(a.placedAt || a.createdAt || "")));
+  if (!open.length) return null;
+  const color = "#2E8B77";
+  return (
+    <section className="rw-list" data-testid="web-orders" style={{ padding: 0, overflow: "hidden", marginBottom: 16 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 16px 13px 12px", background: tintOf(color, "40"), borderLeft: "7px solid " + color, borderBottom: "1px solid #E2E1DC" }}>
+        <h3 className="rodi-display" style={{ margin: 0, fontSize: 18, lineHeight: 1.15, letterSpacing: "0.03em", textTransform: "uppercase", color: shadeHex(color, 0.55) }}>New web orders</h3>
+        <span style={{ fontSize: 14, fontWeight: 800, color: "#fff", background: shadeHex(color, 0.25), borderRadius: 999, padding: "2px 10px" }}>{open.length}</span>
+        <span style={{ marginLeft: "auto", fontSize: 12.5, color: "#3F4248" }}>Paid orders from the Rodi website</span>
+      </div>
+      {open.map((wo, i) => {
+        const pickup = webIsPickup(wo);
+        const when = wo.placedAt ? formatAURel(String(wo.placedAt).slice(0, 10)) : "";
+        return (
+          <div key={wo.id} data-testid="web-order" style={{ padding: "12px 16px", borderTop: i ? "1px solid #E2E1DC" : "none" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "4px 12px" }}>
+              <span data-testid="cust-name" style={{ ...CUSTOMER_NAME_STYLE, fontSize: 16 }}>{wo.customer || "No name"}</span>
+              <span style={{ fontSize: 13, color: "#3F4248" }}>{webPhone(wo.phone) || "No phone"}</span>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: "#5A5D64" }}>{[wo.name, when].filter(Boolean).join(" · ")}</span>
+              <span style={{ fontSize: 12, fontWeight: 700, borderRadius: 999, padding: "2px 9px", color: pickup ? "#1F6B5B" : "#33506B", background: pickup ? "#DDF0EA" : "#DFE7EF" }}>{pickup ? "Pick up" : "Delivery"}</span>
+              <button type="button" data-testid="web-dismiss" onClick={() => onDismiss(wo)} style={{ marginLeft: "auto", border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#5A5D64", cursor: "pointer", padding: "4px 0" }}>Dismiss order</button>
+            </div>
+            {(wo.shipping || wo.address) && <div style={{ fontSize: 12.5, color: "#5A5D64", overflowWrap: "anywhere" }}>{[wo.shipping, !pickup && wo.address].filter(Boolean).join(" · ")}</div>}
+            {wo.note && <div style={{ fontSize: 12.5, color: "#7A4B00", background: "#FFF0C2", borderRadius: 8, padding: "4px 8px", marginTop: 4, overflowWrap: "anywhere" }}>Customer note: {wo.note}</div>}
+            {(wo.items || []).map((line) => {
+              const st = webLineState(wo, line, orders, accessories);
+              return (
+                <div key={line.id} data-testid="web-line" className="rw-webline" style={{ borderTop: "1px dashed #E2E1DC", marginTop: 8, paddingTop: 8, opacity: st ? 0.75 : 1 }}>
+                  <div style={{ minWidth: 0, flex: "1 1 240px", fontSize: 14, fontWeight: 600, overflowWrap: "anywhere" }}>
+                    {line.vendor && <BrandTag name={line.vendor} />}{line.vendor ? " " : ""}{line.title}{line.variant ? " · " + line.variant : ""}{(Number(line.qty) || 1) > 1 ? " ×" + line.qty : ""}
+                  </div>
+                  {st ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flex: "0 0 auto" }}>
+                      <span data-testid="web-done" style={{ fontSize: 12.5, fontWeight: 700, color: "#1E6B45", background: "#DFF3E7", borderRadius: 999, padding: "3px 10px" }}>✓ {WEB_ACTIONS[st.kind] || "Done"}</span>
+                      <button type="button" data-testid="web-undo" onClick={() => onUndo(wo, line)} style={{ border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#5A5D64", cursor: "pointer", padding: "4px 0" }}>Undo</button>
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, flex: "0 1 auto" }}>
+                      {[["bike", "Order bike"], ["part", "Order part"], ["stock", "Allocate stock"], pickup ? ["pickup", "Organise pick up"] : ["delivery", "Organise delivery"]].map(([k, label]) => (
+                        <button key={k} type="button" data-testid={"web-" + k} className="rodi-btn rw-btn ghost" style={{ minHeight: 36 }} onClick={() => onAct(k, wo, line)}>{label}</button>
+                      ))}
+                      {!pickup && <button type="button" data-testid="web-shipped" title="Posted or couriered from the shelf" onClick={() => onAct("shipped", wo, line)} style={{ border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#33506B", cursor: "pointer", padding: "4px 2px" }}>Mark shipped</button>}
+                      <button type="button" data-testid="web-none" onClick={() => onAct("none", wo, line)} style={{ border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#5A5D64", cursor: "pointer", padding: "4px 2px" }}>No action</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+// Choose which stock order a web order's bike comes out of.
+function WebStockSheet({ wo, line, orders, onPick, onClose }) {
+  const m = webModel(line);
+  const words = (m.brand + " " + m.type).split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
+  const stock = orders
+    .filter((o) => !o.archived && !o.parentId && !String(o.customer || "").trim() && stockCount(o, orders).free > 0)
+    .map((o) => { const hay = (String(o.brand || "") + " " + String(o.type || "")).toUpperCase(); return { o, score: words.filter((w) => hay.indexOf(w) > -1).length + (m.brand && String(o.brand || "").toUpperCase() === m.brand ? 2 : 0) }; })
+    .sort((a, b) => b.score - a.score || String(a.o.brand || "").localeCompare(String(b.o.brand || "")));
+  return (
+    <FlowSheet testid="web-stock-sheet" title={"Allocate stock to " + niceFirst(wo.customer)} sub={<span style={{ fontWeight: 600 }}>{line.title}{line.variant ? " · " + line.variant : ""}</span>} onClose={onClose}>
+      {stock.length === 0 && <div style={{ fontSize: 14, color: "#5A5D64" }}>No shop stock with free bikes right now. Use Order bike instead.</div>}
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: "50vh", overflowY: "auto" }}>
+        {stock.map(({ o, score }) => {
+          const sc = stockCount(o, orders);
+          return (
+            <button key={o.id} type="button" data-testid="web-stock-pick" className="rodi-btn" onClick={() => onPick(o)} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", minHeight: 52, padding: "8px 12px", borderRadius: 12, border: "1.5px solid " + (score > 0 ? "#2E8B77" : "#D8D7D0"), background: score > 0 ? "#F1F9F6" : "#fff", font: "inherit", cursor: "pointer" }}>
+              <span style={{ flex: "1 1 auto", minWidth: 0, fontWeight: 700, fontSize: 14 }}><BrandTag name={o.brand} /> {o.type}{o.colour ? " · " + o.colour : ""}</span>
+              <span style={{ fontSize: 12.5, color: "#5A5D64", whiteSpace: "nowrap" }}>{o.status} · {sc.free} of {sc.total} free</span>
+            </button>
+          );
+        })}
+      </div>
+      <button type="button" className="rodi-btn rw-btn ghost" style={{ minHeight: 44 }} onClick={onClose}>Cancel</button>
+    </FlowSheet>
+  );
+}
 // Today's main view: who is waiting on us, in three plain lists. Click a line to open it.
 function WaitingBoard({ services, orders, accessories, onOpen }) {
   const real = (r) => { const c = String(r.customer || "").trim(); return c && !/^(shop\s*)?stock$/i.test(c); };
@@ -2522,7 +2630,7 @@ function HistoryTab({ entries }) {
 }
 
 // ---- Shared context: lets deep components (forms, cards) open the history / job-card popups ----
-const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, textCustomer: null, trackOrder: null, changeLog: [] });
+const AppCtx = React.createContext({ records: { orders: [], services: [], accessories: [] }, profiles: [], viewCustomer: null, printJob: null, textJob: null, textCustomer: null, trackOrder: null, archiveMany: null, changeLog: [] });
 
 const STALE = { partsDays: 5, progressDays: 7, readyDays: 7, overdueDays: 7, uncollectedDays: 3 };
 function ageDays(dateStr) { const n = daysFromToday(dateStr); return n === null ? null : -n; }
@@ -3865,7 +3973,7 @@ function ChecklistWidget({ items, onAdd, onToggle, onDelete, onEdit }) {
   );
 }
 
-function DashboardTab({ orders, services, accessories, checklistItems, onAddChecklistItem, onToggleChecklistItem, onDeleteChecklistItem, onEditChecklistItem, onExport, onExportCSV, goTo, onOpen, onServiceStep, onOrderStep, rentals, onRentalStep }) {
+function DashboardTab({ orders, services, accessories, checklistItems, onAddChecklistItem, onToggleChecklistItem, onDeleteChecklistItem, onEditChecklistItem, onExport, onExportCSV, goTo, onOpen, onServiceStep, onOrderStep, rentals, onRentalStep, webOrders, onWebAct, onWebUndo, onWebDismiss }) {
   const [customerQuery, setCustomerQuery] = useState("");
 
   const activeOrders = useMemo(() => orders.filter((o) => !o.archived), [orders]);
@@ -3932,6 +4040,7 @@ function DashboardTab({ orders, services, accessories, checklistItems, onAddChec
         </div>
       </div>
 
+      <WebOrdersInbox webOrders={webOrders || []} orders={orders} accessories={accessories} onAct={onWebAct} onUndo={onWebUndo} onDismiss={onWebDismiss} />
       <WaitingBoard services={activeServices} orders={activeOrders} accessories={activeAccessories} onOpen={onOpen} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 16, marginBottom: 28 }}>
         <div onClick={() => goTo("orders", "week")} style={{ cursor: "pointer" }}>
@@ -4228,6 +4337,7 @@ function RodiTracker() {
   const [historyFor, setHistoryFor] = useState(null);
   const [customers, setCustomers] = useState([]);
   const [rentals, setRentals] = useState([]);
+  const [webOrders, setWebOrders] = useState([]); // paid Shopify orders waiting to be dealt with
   const [jobCard, setJobCard] = useState(null);
   const [userName, setUserName] = useState(() => { try { return localStorage.getItem("rodi-user") || ""; } catch (e) { return ""; } });
   const userNameRef = useRef(userName);
@@ -4275,6 +4385,12 @@ function RodiTracker() {
       // Hotel rentals (commission log) are optional too.
       try {
         setRentals(await sbList("rodi_rentals"));
+      } catch (e) {
+        console.error(e);
+      }
+      // Web orders from the Rodi Shopify store are optional too.
+      try {
+        setWebOrders(await sbList("rodi_shopify_orders"));
       } catch (e) {
         console.error(e);
       }
@@ -4522,6 +4638,16 @@ function RodiTracker() {
     const ok = await patchRecord(table, id, { archived: nowArchived }, nowArchived ? "archived" : "restored", "");
     if (ok && !silent) setToast({ id: uid(), text: nowArchived ? "Archived." : "Restored.", undo: () => toggleArchive(table, id, true) });
   }, []);
+  // Archive (or restore) every line of a multi-model order in one go, with one Undo.
+  const archiveMany = useCallback(async (table, ids, archived) => {
+    const done = [];
+    for (const id of ids) {
+      const t = tableCfg[table].ref.current.find((r) => r.id === id);
+      if (!t || !!t.archived === archived) continue;
+      if (await patchRecord(table, id, { archived }, archived ? "archived" : "restored", "whole order")) done.push(id);
+    }
+    if (done.length) setToast({ id: uid(), text: (archived ? "Archived " : "Restored ") + done.length + (done.length === 1 ? " model." : " models."), undo: () => archiveMany(table, done, !archived) });
+  }, []);
   const toggleOrderArchive = useCallback((id) => toggleArchive("orders", id), []);
   const toggleServiceArchive = useCallback((id) => toggleArchive("services", id), []);
   const toggleAccessoryArchive = useCallback((id) => toggleArchive("accessories", id), []);
@@ -4568,7 +4694,43 @@ function RodiTracker() {
     else if (act === "archive") toggleArchive(table, t.id);
   }, []);
   const flowTrack = flow && flow.type === "tracking" ? (flow.table === "accessories" ? accessories : orders).find((r) => r.id === flow.id) : null;
-  const flowService = flow && flow.type !== "notify" && flow.type !== "allocate" && flow.type !== "tracking" ? services.find((r) => r.id === flow.id) : null;
+  const flowService = flow && flow.type !== "notify" && flow.type !== "allocate" && flow.type !== "tracking" && flow.type !== "webstock" ? services.find((r) => r.id === flow.id) : null;
+  // ---- web orders
+  const patchWebOrder = async (id, fields) => {
+    setWebOrders((prev) => prev.map((w) => (w.id === id ? { ...w, ...fields } : w)));
+    try { await sbPatch("rodi_shopify_orders", id, fields); setSyncError(null); }
+    catch (e) { console.error(e); setSyncError("Couldn't save the web order change: " + e.message); }
+  };
+  const webMark = (wo, line, mark) => {
+    const handled = { ...(wo.handled || {}) };
+    if (mark) handled[line.id] = mark; else delete handled[line.id];
+    return patchWebOrder(wo.id, { handled });
+  };
+  const webBase = (wo, line) => ({ customer: String(wo.customer || "").trim().toUpperCase(), phone: webPhone(wo.phone), qty: Number(line.qty) || 1, notes: "WEB ORDER " + (wo.name || "") + (!webIsPickup(wo) && wo.address ? " | SHIP TO: " + wo.address + (wo.shipping ? " (" + wo.shipping + ")" : "") : "") + (wo.note ? " | " + wo.note : "") });
+  const webAct = (kind, wo, line) => {
+    const m = webModel(line);
+    const pickup = webIsPickup(wo);
+    if (kind === "none" || kind === "shipped") { webMark(wo, line, { kind }); return; }
+    const inShop = kind === "pickup" || kind === "delivery"; // already here: hand over or send out
+    if (kind === "stock") { setFlow({ type: "webstock", wo: wo.id, line: line.id }); return; }
+    if (kind === "part") {
+      const rec = { ...emptyAccessory(), ...webBase(wo, line), brand: m.brand, type: (m.type + (line.variant ? " " + String(line.variant).toUpperCase() : "")).trim(), paymentOwing: "Full Payment", date: todayISO() };
+      webMark(wo, line, { kind: "part", rec: rec.id });
+      setDrawer({ type: "accessory", data: rec });
+      return;
+    }
+    // bike on order, or a bike already in the shop that just needs handing over
+    const rec = { ...emptyOrder(), ...webBase(wo, line), brand: m.brand, type: m.type, colour: String(line.variant || "").toUpperCase(), payment: "Full Payment", fulfillment: kind === "pickup" ? "Pickup" : kind === "delivery" ? "Delivery" : pickup ? "Pickup" : "Delivery", status: inShop ? "Shop floor" : "Pre-ordered", orderDate: inShop ? "" : todayISO() };
+    webMark(wo, line, { kind, rec: rec.id });
+    setDrawer({ type: "order", data: rec });
+  };
+  const webUndo = (wo, line) => webMark(wo, line, null);
+  const webDismiss = (wo) => {
+    patchWebOrder(wo.id, { done: true });
+    setToast({ id: uid(), text: "Web order " + (wo.name || "") + " dismissed.", undo: () => patchWebOrder(wo.id, { done: false }) });
+  };
+  const flowWeb = flow && flow.type === "webstock" ? webOrders.find((w) => w.id === flow.wo) : null;
+  const flowWebLine = flowWeb ? (flowWeb.items || []).find((l) => l.id === flow.line) : null;
   const flowStock = flow && flow.type === "allocate" ? orders.find((r) => r.id === flow.id) : null;
   const flowOrder = flow && flow.type === "notify" ? orders.find((r) => r.id === flow.id) : null;
 
@@ -4775,7 +4937,7 @@ function RodiTracker() {
     });
   }, [orders, services, accessories, pricing]);
 
-  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), textCustomer: (c) => setFlow({ type: "textcust", name: c.name, phone: c.phone }), changeLog, trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
+  const ctxValue = { records: { orders, services, accessories }, profiles: customers, viewCustomer: setHistoryFor, printJob: setJobCard, textJob: (job) => setFlow({ type: "text", id: job.id }), textCustomer: (c) => setFlow({ type: "textcust", name: c.name, phone: c.phone }), archiveMany, changeLog, trackOrder: (table, o) => setFlow({ type: "tracking", table, id: o.id }) };
 
   return (
     <AppCtx.Provider value={ctxValue}>
@@ -4849,6 +5011,7 @@ function RodiTracker() {
                 onExportCSV={exportCSV}
                 goTo={goTo}
                 onOpen={openRecordFromCalendar}
+                webOrders={webOrders} onWebAct={webAct} onWebUndo={webUndo} onWebDismiss={webDismiss}
                 onServiceStep={runServiceStep}
                 onOrderStep={runOrderStep}
                 rentals={rentals}
@@ -4974,7 +5137,7 @@ function RodiTracker() {
         <PricingForm initial={drawer.data} onSave={savePricing} onClose={() => setDrawer(null)} />
       )}
       {drawer?.type === "accessory" && (
-        <AccessoryForm initial={drawer.data} onSave={saveAccessory} onClose={() => setDrawer(null)} />
+        <AccessoryForm initial={drawer.data} isNew={!accessories.some((r) => r.id === drawer.data.id)} onSave={saveAccessory} onClose={() => setDrawer(null)} />
       )}
       {confirm && (
         <ConfirmDialog
@@ -5054,6 +5217,14 @@ function RodiTracker() {
           const child = { ...emptyOrder(), parentId: flowStock.id, status: flowStock.status, orderDate: flowStock.orderDate, brand: flowStock.brand, type: flowStock.type, colour: flowStock.colour, qty: 1, eta: flowStock.eta, tracking: flowStock.tracking, receivedDate: flowStock.receivedDate, assemblyStatus: flowStock.assemblyStatus, forStock: true, customer: f.customer.trim().toUpperCase(), phone: f.phone.trim(), payment: f.payment, fulfillment: f.fulfillment };
           const ok = await saveRecord("orders", child, "order");
           if (ok) { const left = stockCount(flowStock, [...tableCfg.orders.ref.current.filter((r) => r.id !== child.id), child]).free; setToast({ id: uid(), text: "Allocated to " + niceFirst(child.customer) + ". " + left + " of " + (Number(flowStock.qty) || 1) + " still free.", undo: () => deleteRecord("orders", child.id) }); }
+        }} />
+      )}
+      {flowWeb && flowWebLine && (
+        <WebStockSheet wo={flowWeb} line={flowWebLine} orders={orders} onClose={() => setFlow(null)} onPick={async (stock) => {
+          setFlow(null);
+          const child = { ...emptyOrder(), parentId: stock.id, status: stock.status, orderDate: stock.orderDate, brand: stock.brand, type: stock.type, colour: stock.colour, qty: 1, eta: stock.eta, tracking: stock.tracking, receivedDate: stock.receivedDate, assemblyStatus: stock.assemblyStatus, forStock: true, ...webBase(flowWeb, flowWebLine), qty: 1, payment: "Full Payment", fulfillment: webIsPickup(flowWeb) ? "Pickup" : "Delivery" };
+          const ok = await saveRecord("orders", child, "order");
+          if (ok) { webMark(flowWeb, flowWebLine, { kind: "stock", rec: child.id }); setToast({ id: uid(), text: "Allocated to " + niceFirst(child.customer) + " from " + (stock.brand || "") + " " + (stock.type || "") + "." }); }
         }} />
       )}
       {flowTrack && (
