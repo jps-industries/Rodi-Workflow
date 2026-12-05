@@ -1945,7 +1945,7 @@ function OrderRows({ rows, kind, archivedView, groupByStage, onEdit, onStep, onS
   const units = [];
   const seenGroups = new Set();
   top.forEach((o) => {
-    if (isOrder && o.groupId) {
+    if (o.groupId) {
       if (seenGroups.has(o.groupId)) return;
       seenGroups.add(o.groupId);
       const lines = top.filter((x) => x.groupId === o.groupId);
@@ -2046,14 +2046,19 @@ function OrderRows({ rows, kind, archivedView, groupByStage, onEdit, onStep, onS
     const used = u.lines.reduce((t, l) => t + (l.customer ? (Number(l.qty) || 1) : stockCount(l, all).used), 0);
     const open = !!(openGroups && openGroups[u.group]);
     const models = u.lines.map((l) => (l.type || "—") + ((Number(l.qty) || 1) > 1 ? " ×" + l.qty : "")).join(" · ");
+    // Parts kept together as one order all belong to one customer: lead with who it is for.
+    const noun = isOrder ? "models" : "items";
+    const owners = Array.from(new Set(u.lines.map((l) => String(l.customer || "").trim()).filter(Boolean)));
+    const owner = !isOrder && owners.length === 1 ? owners[0] : "";
+    const webRef = !isOrder ? (String(first.notes || "").match(/WEB ORDER (#?[\w-]+)/i) || [])[1] : "";
     return (
       <div key={"g" + u.group} data-testid="order-group" style={{ borderTop: noTopBorder ? "none" : "1px solid #EEEDE8", padding: "12px 0 6px" }}>
-        <div data-testid="group-head" className="rw-orow rodi-row" role="button" tabIndex={0} aria-expanded={open} title={open ? "Hide the models" : "Show the models"} onClick={() => toggleGroup(u.group)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleGroup(u.group); } }} style={{ cursor: "pointer", display: undefined, flexWrap: "wrap", alignItems: "center", gap: "10px 14px", borderRadius: 14, padding: "16px 14px", margin: "0 -14px", background: overdue ? "#FBEAE8" : "#ECEBE5", border: "1.5px solid #CFCEC6" }}>
+        <div data-testid="group-head" className="rw-orow rodi-row" role="button" tabIndex={0} aria-expanded={open} title={open ? "Hide the " + noun : "Show the " + noun} onClick={() => toggleGroup(u.group)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleGroup(u.group); } }} style={{ cursor: "pointer", display: undefined, flexWrap: "wrap", alignItems: "center", gap: "10px 14px", borderRadius: 14, padding: "16px 14px", margin: "0 -14px", background: overdue ? "#FBEAE8" : "#ECEBE5", border: "1.5px solid #CFCEC6" }}>
           <div className="rw-who rw-o1">
-            <b style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}><span aria-hidden="true" style={{ display: "inline-flex", transition: "transform .15s", transform: open ? "rotate(90deg)" : "none" }}><ChevronRight size={20} /></span>{brands.map((b) => <BrandTag key={b} name={b} big />)}<span className="rodi-display" style={{ fontSize: 21, lineHeight: 1.15 }}>{u.lines.length} models on one order</span></b>
-            <span data-testid="group-count" style={{ fontSize: 14.5, fontWeight: 600, color: "#3F4248", marginTop: 4 }}>{bikes} bikes{used > 0 ? " · " + (bikes - used) + " free · " + used + " allocated" : ""}</span>
+            <b style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}><span aria-hidden="true" style={{ display: "inline-flex", transition: "transform .15s", transform: open ? "rotate(90deg)" : "none" }}><ChevronRight size={20} /></span>{brands.map((b) => <BrandTag key={b} name={b} big />)}<span className="rodi-display" style={{ fontSize: 21, lineHeight: 1.15 }}>{owner ? owner : u.lines.length + " " + noun + " on one order"}</span></b>
+            <span data-testid="group-count" style={{ fontSize: 14.5, fontWeight: 600, color: "#3F4248", marginTop: 4 }}>{isOrder ? bikes + " bikes" + (used > 0 ? " · " + (bikes - used) + " free · " + used + " allocated" : "") : [owner && u.lines.length + " items on one order", webRef && "web order " + webRef, first.phone].filter(Boolean).join(" · ")}</span>
             {!open && <span data-testid="group-models" style={{ fontSize: 13, color: "#5A5D64", overflowWrap: "anywhere" }}>{models}</span>}
-            <button type="button" data-testid="group-toggle" onClick={(e) => { e.stopPropagation(); toggleGroup(u.group); }} style={{ alignSelf: "flex-start", marginTop: 4, padding: "4px 0", border: "none", background: "none", font: "inherit", fontSize: 13, fontWeight: 700, color: "#0B0B0C", textDecoration: "underline", cursor: "pointer" }}>{open ? "Hide models" : "Show " + u.lines.length + " models"}</button>
+            <button type="button" data-testid="group-toggle" onClick={(e) => { e.stopPropagation(); toggleGroup(u.group); }} style={{ alignSelf: "flex-start", marginTop: 4, padding: "4px 0", border: "none", background: "none", font: "inherit", fontSize: 13, fontWeight: 700, color: "#0B0B0C", textDecoration: "underline", cursor: "pointer" }}>{open ? "Hide " + noun : "Show " + u.lines.length + " " + noun}</button>
           </div>
           <div className="rw-o3" data-testid="group-eta" title={trackOrder && !archivedView ? "Edit tracking and ETA" : undefined} onClick={(e) => { if (trackOrder && !archivedView) { e.stopPropagation(); trackOrder(isOrder ? "orders" : "accessories", first); } }} style={{ cursor: trackOrder && !archivedView ? "pointer" : undefined }}>
             <div style={lbl}>ETA</div>
@@ -2234,7 +2239,11 @@ function WaitingBoard({ services, orders, accessories, onOpen }) {
   const real = (r) => { const c = String(r.customer || "").trim(); return c && !/^(shop\s*)?stock$/i.test(c); };
   const byEta = (a, b) => String(a.eta || "9999").localeCompare(String(b.eta || "9999")) || String(a.customer || "").localeCompare(String(b.customer || ""));
   const bikes = orders.filter((o) => !o.archived && real(o) && !isHere(o.status)).sort(byEta);
-  const parts = accessories.filter((a) => !a.archived && real(a) && a.status !== "Received").sort(byEta);
+  const partsAll = accessories.filter((a) => !a.archived && real(a) && a.status !== "Received").sort(byEta);
+  // Parts kept together as one order show as one line.
+  const seenPartGroups = {};
+  const parts = partsAll.filter((a) => { if (!a.groupId) return true; if (seenPartGroups[a.groupId]) return false; seenPartGroups[a.groupId] = true; return true; });
+  const partGroup = (a) => (a.groupId ? partsAll.filter((x) => x.groupId === a.groupId) : [a]);
   const jobs = services.filter((x) => !x.archived && x.status === "Awaiting Parts").sort((a, b) => String(a.bookedDate || "9999").localeCompare(String(b.bookedDate || "9999")));
   const eta = (r) => {
     const late = r.eta && isPastDate(r.eta);
@@ -2265,7 +2274,9 @@ function WaitingBoard({ services, orders, accessories, onOpen }) {
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BrandTag name={o.brand} />{[o.type, o.colour, (Number(o.qty) || 1) > 1 && "×" + o.qty].filter(Boolean).join(" · ")}</span>,
         <React.Fragment>{pill(o.status, ORDER_COLORS[o.status])}{eta(o)}</React.Fragment>)), "Nobody is waiting on a bike.")}
       {col("wait-parts", "Customers awaiting parts / accessories", "#7C5CBF", parts.map((a) => line("a" + a.id, "accessory", a,
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BrandTag name={a.brand} />{[a.type, (Number(a.qty) || 1) > 1 && "×" + a.qty].filter(Boolean).join(" · ")}</span>,
+        partGroup(a).length > 1
+          ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>{Array.from(new Set(partGroup(a).map((x) => String(x.brand || "").trim()).filter(Boolean))).map((b) => <BrandTag key={b} name={b} />)}{partGroup(a).length} items on one order</span>
+          : <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BrandTag name={a.brand} />{[a.type, (Number(a.qty) || 1) > 1 && "×" + a.qty].filter(Boolean).join(" · ")}</span>,
         <React.Fragment>{pill(a.status, ACCESSORY_COLORS[a.status])}{eta(a)}</React.Fragment>)), "Nobody is waiting on parts or accessories.")}
       {col("wait-jobs", "Customers awaiting parts on jobs", "#B5493C", jobs.map((x) => {
         const part = partFor(x, accessories);
@@ -4576,11 +4587,11 @@ function RodiTracker() {
       setDrawer(null);
       if (!before) logChange(table, saved, "created", "");
       else { const sum = diffRecords(before, saved, table); if (sum) logChange(table, saved, "edited", sum); }
-      if (table === "orders" && before) {
+      if ((table === "orders" || table === "accessories") && before) {
         cfg.ref.current.filter((c) => !c.archived && c.id !== saved.id && (c.parentId === saved.id || (before.groupId && c.groupId === before.groupId))).forEach((c) => {
           const follow = {};
           ["status", "eta", "tracking"].forEach((k) => { if (saved[k] !== before[k] && c[k] === before[k]) follow[k] = saved[k]; });
-          if (Object.keys(follow).length) patchRecord("orders", c.id, follow, "edited", "follows its stock order");
+          if (Object.keys(follow).length) patchRecord(table, c.id, follow, "edited", table === "orders" ? "follows its stock order" : "same order");
         });
       }
       return true;
@@ -4623,11 +4634,11 @@ function RodiTracker() {
       await sbUpsert(table, updated);
       logChange(table, updated, action, summary);
       // Bikes allocated from a stock order follow its status, ETA and tracking (only where they were still in step).
-      if (table === "orders") {
+      if (table === "orders" || table === "accessories") {
         cfg.ref.current.filter((c) => !c.archived && c.id !== id && (c.parentId === id || (target.groupId && c.groupId === target.groupId))).forEach((c) => {
           const follow = {};
           ["status", "eta", "tracking"].forEach((k) => { if (k in patch && patch[k] !== target[k] && c[k] === target[k]) follow[k] = patch[k]; });
-          if (Object.keys(follow).length) patchRecord("orders", c.id, follow, "edited", "follows its stock order");
+          if (Object.keys(follow).length) patchRecord(table, c.id, follow, "edited", table === "orders" ? "follows its stock order" : "same order");
         });
       }
       return true;
@@ -4738,10 +4749,12 @@ function RodiTracker() {
     const before = { ...(wo.handled || {}) };
     const handled = { ...before };
     const made = [];
-    for (const l of wo.items || []) {
-      if (webLineState(wo, l, orders, accessories)) continue;
+    const todo = (wo.items || []).filter((l) => !webLineState(wo, l, orders, accessories));
+    const gid = todo.length > 1 ? uid() : ""; // more than one item: keep them together as one order
+    for (const l of todo) {
       const m = webModel(l);
       const rec = { ...emptyAccessory(), ...webBase(wo, l), brand: m.brand, type: (m.type + (l.variant ? " " + String(l.variant).toUpperCase() : "")).trim(), paymentOwing: "Full Payment", status: "Ordered", date: todayISO() };
+      if (gid) rec.groupId = gid;
       if (await saveRecord("accessories", rec, "accessory")) { handled[l.id] = { kind: "part", rec: rec.id }; made.push(rec.id); }
     }
     if (!made.length) return;
