@@ -2146,7 +2146,7 @@ function webLineState(wo, line, orders, accessories) {
 function webOrderOpen(wo, orders, accessories) {
   return !wo.done && (wo.items || []).some((l) => !webLineState(wo, l, orders, accessories));
 }
-function WebOrdersInbox({ webOrders, orders, accessories, onAct, onUndo, onDismiss, onShipAll }) {
+function WebOrdersInbox({ webOrders, orders, accessories, onAct, onUndo, onDismiss, onShipAll, onOrderAll }) {
   const open = webOrders.filter((w) => webOrderOpen(w, orders, accessories)).sort((a, b) => String(b.placedAt || b.createdAt || "").localeCompare(String(a.placedAt || a.createdAt || "")));
   if (!open.length) return null;
   const color = "#2E8B77";
@@ -2167,8 +2167,9 @@ function WebOrdersInbox({ webOrders, orders, accessories, onAct, onUndo, onDismi
               <span style={{ fontSize: 13, color: "#3F4248" }}>{webPhone(wo.phone) || "No phone"}</span>
               <span style={{ fontSize: 12.5, fontWeight: 700, color: "#5A5D64" }}>{[wo.name, when].filter(Boolean).join(" · ")}</span>
               <span style={{ fontSize: 12, fontWeight: 700, borderRadius: 999, padding: "2px 9px", color: pickup ? "#1F6B5B" : "#33506B", background: pickup ? "#DDF0EA" : "#DFE7EF" }}>{pickup ? "Pick up" : "Delivery"}</span>
-              {!pickup && onShipAll && <button type="button" data-testid="web-ship-all" className="rodi-btn rw-btn" title="Tick every remaining item on this order as shipped" onClick={() => onShipAll(wo)} style={{ marginLeft: "auto", minHeight: 34 }}>Mark order shipped</button>}
-              <button type="button" data-testid="web-dismiss" onClick={() => onDismiss(wo)} style={{ marginLeft: pickup || !onShipAll ? "auto" : 0, border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#5A5D64", cursor: "pointer", padding: "4px 0" }}>Dismiss order</button>
+              {onOrderAll && <button type="button" data-testid="web-order-all" className="rodi-btn rw-btn ghost" title="Add every remaining item to Accessories & parts as Ordered, for this customer" onClick={() => onOrderAll(wo)} style={{ marginLeft: "auto", minHeight: 34 }}>Mark order ordered</button>}
+              {!pickup && onShipAll && <button type="button" data-testid="web-ship-all" className="rodi-btn rw-btn" title="Tick every remaining item on this order as shipped" onClick={() => onShipAll(wo)} style={{ marginLeft: onOrderAll ? 0 : "auto", minHeight: 34 }}>Mark order shipped</button>}
+              <button type="button" data-testid="web-dismiss" onClick={() => onDismiss(wo)} style={{ marginLeft: onOrderAll || (!pickup && onShipAll) ? 0 : "auto", border: "none", background: "none", font: "inherit", fontSize: 12.5, fontWeight: 700, textDecoration: "underline", color: "#5A5D64", cursor: "pointer", padding: "4px 0" }}>Dismiss order</button>
             </div>
             {(wo.shipping || wo.address) && <div style={{ fontSize: 12.5, color: "#5A5D64", overflowWrap: "anywhere" }}>{[wo.shipping, !pickup && wo.address].filter(Boolean).join(" · ")}</div>}
             {wo.note && <div style={{ fontSize: 12.5, color: "#7A4B00", background: "#FFF0C2", borderRadius: 8, padding: "4px 8px", marginTop: 4, overflowWrap: "anywhere" }}>Customer note: {wo.note}</div>}
@@ -3979,7 +3980,7 @@ function ChecklistWidget({ items, onAdd, onToggle, onDelete, onEdit }) {
   );
 }
 
-function DashboardTab({ orders, services, accessories, checklistItems, onAddChecklistItem, onToggleChecklistItem, onDeleteChecklistItem, onEditChecklistItem, onExport, onExportCSV, goTo, onOpen, onServiceStep, onOrderStep, rentals, onRentalStep, webOrders, onWebAct, onWebUndo, onWebDismiss, onWebShipAll }) {
+function DashboardTab({ orders, services, accessories, checklistItems, onAddChecklistItem, onToggleChecklistItem, onDeleteChecklistItem, onEditChecklistItem, onExport, onExportCSV, goTo, onOpen, onServiceStep, onOrderStep, rentals, onRentalStep, webOrders, onWebAct, onWebUndo, onWebDismiss, onWebShipAll, onWebOrderAll }) {
   const [customerQuery, setCustomerQuery] = useState("");
 
   const activeOrders = useMemo(() => orders.filter((o) => !o.archived), [orders]);
@@ -4046,7 +4047,7 @@ function DashboardTab({ orders, services, accessories, checklistItems, onAddChec
         </div>
       </div>
 
-      <WebOrdersInbox webOrders={webOrders || []} orders={orders} accessories={accessories} onAct={onWebAct} onUndo={onWebUndo} onDismiss={onWebDismiss} onShipAll={onWebShipAll} />
+      <WebOrdersInbox webOrders={webOrders || []} orders={orders} accessories={accessories} onAct={onWebAct} onUndo={onWebUndo} onDismiss={onWebDismiss} onShipAll={onWebShipAll} onOrderAll={onWebOrderAll} />
       <WaitingBoard services={activeServices} orders={activeOrders} accessories={activeAccessories} onOpen={onOpen} />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 16, marginBottom: 28 }}>
         <div onClick={() => goTo("orders", "week")} style={{ cursor: "pointer" }}>
@@ -4731,6 +4732,30 @@ function RodiTracker() {
     setDrawer({ type: "order", data: rec });
   };
   const webUndo = (wo, line) => webMark(wo, line, null);
+  // You've ordered everything on this web order from the supplier: add each remaining item to
+  // Accessories & parts as "Ordered" for the customer, without opening a form for each one.
+  const webOrderAll = async (wo) => {
+    const before = { ...(wo.handled || {}) };
+    const handled = { ...before };
+    const made = [];
+    for (const l of wo.items || []) {
+      if (webLineState(wo, l, orders, accessories)) continue;
+      const m = webModel(l);
+      const rec = { ...emptyAccessory(), ...webBase(wo, l), brand: m.brand, type: (m.type + (l.variant ? " " + String(l.variant).toUpperCase() : "")).trim(), paymentOwing: "Full Payment", status: "Ordered", date: todayISO() };
+      if (await saveRecord("accessories", rec, "accessory")) { handled[l.id] = { kind: "part", rec: rec.id }; made.push(rec.id); }
+    }
+    if (!made.length) return;
+    patchWebOrder(wo.id, { handled });
+    setToast({
+      id: uid(), text: "Web order " + (wo.name || "") + ": " + made.length + (made.length === 1 ? " item" : " items") + " added to Accessories & parts as Ordered.",
+      undo: async () => {
+        for (const id of made) { try { await sbDelete("accessories", id); } catch (e) { console.error(e); } }
+        setAccessories((prev) => prev.filter((r) => made.indexOf(r.id) < 0));
+        accessoriesRef.current = accessoriesRef.current.filter((r) => made.indexOf(r.id) < 0);
+        patchWebOrder(wo.id, { handled: before });
+      },
+    });
+  };
   // Tick every item not yet dealt with as shipped, in one save, with one Undo.
   const webShipAll = (wo) => {
     const before = { ...(wo.handled || {}) };
@@ -5027,7 +5052,7 @@ function RodiTracker() {
                 onExportCSV={exportCSV}
                 goTo={goTo}
                 onOpen={openRecordFromCalendar}
-                webOrders={webOrders} onWebAct={webAct} onWebUndo={webUndo} onWebDismiss={webDismiss} onWebShipAll={webShipAll}
+                webOrders={webOrders} onWebAct={webAct} onWebUndo={webUndo} onWebDismiss={webDismiss} onWebShipAll={webShipAll} onWebOrderAll={webOrderAll}
                 onServiceStep={runServiceStep}
                 onOrderStep={runOrderStep}
                 rentals={rentals}
