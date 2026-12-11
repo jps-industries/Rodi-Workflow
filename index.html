@@ -2130,7 +2130,7 @@ function SortControl({ value, dir, options, onKey, onDir, testid }) {
 }
 // "Do next" on the Today page: every job and order that is waiting on someone, most urgent first.
 // ---------- Web orders (paid Rodi Electric Shopify orders, copied in by the Zapier workflow) ----------
-const WEB_ACTIONS = { bike: "Bike order created", part: "Parts order created", stock: "Allocated from stock", pickup: "Pick up organised", delivery: "Delivery organised", shipped: "Shipped", none: "No action needed" };
+const WEB_ACTIONS = { bike: "Bike order created", part: "Parts order created", stock: "Allocated from stock", stockpart: "Allocated from parts stock", pickup: "Pick up organised", delivery: "Delivery organised", shipped: "Shipped", none: "No action needed" };
 function webPhone(v) { const m = String(v || "").replace(/[^\d+]/g, "").match(/^(?:\+?61|0)(\d{9})$/); return m ? "0" + m[1] : String(v || "").trim(); }
 function webIsPickup(wo) { return /rodi electric|pick ?up|collect/i.test(wo.shipping || "") || !wo.address; }
 // "DHZ 6000 Evader" sold by DHZ -> brand DHZ, model 6000 EVADER
@@ -2145,7 +2145,7 @@ function webLineState(wo, line, orders, accessories) {
   const h = (wo.handled || {})[line.id];
   if (!h) return null;
   if (h.kind === "none" || h.kind === "shipped") return h;
-  const made = h.kind === "part" ? accessories.some((a) => a.id === h.rec) : orders.some((o) => o.id === h.rec);
+  const made = h.kind === "part" || h.kind === "stockpart" ? accessories.some((a) => a.id === h.rec) : orders.some((o) => o.id === h.rec);
   return made ? h : null;
 }
 function webOrderOpen(wo, orders, accessories) {
@@ -2208,24 +2208,29 @@ function WebOrdersInbox({ webOrders, orders, accessories, onAct, onUndo, onDismi
     </section>
   );
 }
-// Choose which stock order a web order's bike comes out of.
-function WebStockSheet({ wo, line, orders, onPick, onClose }) {
+// Choose which shop stock a web order's line comes out of: a bike stock order, or parts & accessories stock.
+function WebStockSheet({ wo, line, orders, accessories, onPick, onClose }) {
   const m = webModel(line);
-  const words = (m.brand + " " + m.type).split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
-  const stock = orders
+  const words = (m.brand + " " + m.type + " " + String(line.variant || "").toUpperCase()).split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
+  const score = (o) => { const hay = (String(o.brand || "") + " " + String(o.type || "") + " " + String(o.colour || "")).toUpperCase(); return words.filter((w) => hay.indexOf(w) > -1).length + (m.brand && String(o.brand || "").trim().toUpperCase() === m.brand ? 2 : 0); };
+  const bikes = orders
     .filter((o) => !o.archived && !o.parentId && !String(o.customer || "").trim() && stockCount(o, orders).free > 0)
-    .map((o) => { const hay = (String(o.brand || "") + " " + String(o.type || "")).toUpperCase(); return { o, score: words.filter((w) => hay.indexOf(w) > -1).length + (m.brand && String(o.brand || "").toUpperCase() === m.brand ? 2 : 0) }; })
-    .sort((a, b) => b.score - a.score || String(a.o.brand || "").localeCompare(String(b.o.brand || "")));
+    .map((o) => ({ o, kind: "bike", score: score(o) }));
+  const parts = (accessories || [])
+    .filter((a) => !a.archived && !String(a.customer || "").trim() && (Number(a.qty) || 0) > 0)
+    .map((a) => ({ o: a, kind: "part", score: score(a) }));
+  const stock = [...bikes, ...parts]
+    .sort((a, b) => b.score - a.score || (a.kind === b.kind ? 0 : a.kind === "bike" ? -1 : 1) || String(a.o.brand || "").localeCompare(String(b.o.brand || "")));
   return (
     <FlowSheet testid="web-stock-sheet" title={"Allocate stock to " + niceFirst(wo.customer)} sub={<span style={{ fontWeight: 600 }}>{line.title}{line.variant ? " · " + line.variant : ""}</span>} onClose={onClose}>
-      {stock.length === 0 && <div style={{ fontSize: 14, color: "#5A5D64" }}>No shop stock with free bikes right now. Use Order bike instead.</div>}
+      {stock.length === 0 && <div style={{ fontSize: 14, color: "#5A5D64" }}>No free shop stock right now (bikes or parts). Use Order bike or Order part instead.</div>}
       <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: "50vh", overflowY: "auto" }}>
-        {stock.map(({ o, score }) => {
-          const sc = stockCount(o, orders);
+        {stock.map(({ o, kind, score }) => {
+          const sc = kind === "bike" ? stockCount(o, orders) : { free: Number(o.qty) || 0, total: Number(o.qty) || 0 };
           return (
-            <button key={o.id} type="button" data-testid="web-stock-pick" className="rodi-btn" onClick={() => onPick(o)} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", minHeight: 52, padding: "8px 12px", borderRadius: 12, border: "1.5px solid " + (score > 0 ? "#2E8B77" : "#D8D7D0"), background: score > 0 ? "#F1F9F6" : "#fff", font: "inherit", cursor: "pointer" }}>
+            <button key={o.id} type="button" data-testid={kind === "bike" ? "web-stock-pick" : "web-stock-pick-part"} className="rodi-btn" onClick={() => onPick(o, kind)} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", minHeight: 52, padding: "8px 12px", borderRadius: 12, border: "1.5px solid " + (score > 0 ? "#2E8B77" : "#D8D7D0"), background: score > 0 ? "#F1F9F6" : "#fff", font: "inherit", cursor: "pointer" }}>
               <span style={{ flex: "1 1 auto", minWidth: 0, fontWeight: 700, fontSize: 14 }}><BrandTag name={o.brand} /> {o.type}{o.colour ? " · " + o.colour : ""}</span>
-              <span style={{ fontSize: 12.5, color: "#5A5D64", whiteSpace: "nowrap" }}>{o.status} · {sc.free} of {sc.total} free</span>
+              <span style={{ fontSize: 12.5, color: "#5A5D64", whiteSpace: "nowrap" }}><span style={{ fontWeight: 700, color: kind === "bike" ? "#33506B" : "#7A4B00" }}>{kind === "bike" ? "BIKE" : "PART"}</span> · {o.status} · {kind === "bike" ? sc.free + " of " + sc.total + " free" : sc.free + " in stock"}</span>
             </button>
           );
         })}
@@ -5274,8 +5279,30 @@ function RodiTracker() {
         }} />
       )}
       {flowWeb && flowWebLine && (
-        <WebStockSheet wo={flowWeb} line={flowWebLine} orders={orders} onClose={() => setFlow(null)} onPick={async (stock) => {
+        <WebStockSheet wo={flowWeb} line={flowWebLine} orders={orders} accessories={accessories} onClose={() => setFlow(null)} onPick={async (stock, kind) => {
           setFlow(null);
+          if (kind === "part") {
+            // Parts stock has no allocation rows: take the quantity off the stock line and give the customer their own line.
+            const want = Number(flowWebLine.qty) || 1;
+            const have = Number(stock.qty) || 0;
+            const take = Math.min(want, have);
+            const base = webBase(flowWeb, flowWebLine);
+            let recId, ok;
+            if (take >= have) {
+              recId = stock.id;
+              ok = await patchRecord("accessories", stock.id, { customer: base.customer, phone: base.phone, paymentOwing: "Full Payment", forStock: true, notes: [base.notes, stock.notes].filter((x) => String(x || "").trim()).join(" | ") }, "edited", "allocated from stock to " + base.customer);
+            } else {
+              // Same groupId as the stock line, so the customer's line follows its status, ETA and tracking.
+              const gid = stock.groupId || uid();
+              if (!stock.groupId) await patchRecord("accessories", stock.id, { groupId: gid }, "edited", "linked to allocated line");
+              const child = { ...emptyAccessory(), groupId: gid, status: stock.status, date: stock.date, brand: stock.brand, type: stock.type, colour: stock.colour, eta: stock.eta, tracking: stock.tracking, forStock: true, ...base, qty: take, paymentOwing: "Full Payment" };
+              recId = child.id;
+              ok = await saveRecord("accessories", child, "accessory");
+              if (ok) await patchRecord("accessories", stock.id, { qty: have - take }, "edited", take + " allocated to " + base.customer);
+            }
+            if (ok) { webMark(flowWeb, flowWebLine, { kind: "stockpart", rec: recId }); setToast({ id: uid(), text: "Allocated " + take + " to " + niceFirst(base.customer) + " from " + (stock.brand || "").trim() + " " + (stock.type || "").trim() + "." + (take < want ? " Only " + take + " of " + want + " were in stock." : " " + (have - take) + " left in stock.") }); }
+            return;
+          }
           const child = { ...emptyOrder(), parentId: stock.id, status: stock.status, orderDate: stock.orderDate, brand: stock.brand, type: stock.type, colour: stock.colour, qty: 1, eta: stock.eta, tracking: stock.tracking, receivedDate: stock.receivedDate, assemblyStatus: stock.assemblyStatus, forStock: true, ...webBase(flowWeb, flowWebLine), qty: 1, payment: "Full Payment", fulfillment: webIsPickup(flowWeb) ? "Pickup" : "Delivery" };
           const ok = await saveRecord("orders", child, "order");
           if (ok) { webMark(flowWeb, flowWebLine, { kind: "stock", rec: child.id }); setToast({ id: uid(), text: "Allocated to " + niceFirst(child.customer) + " from " + (stock.brand || "") + " " + (stock.type || "") + "." }); }
