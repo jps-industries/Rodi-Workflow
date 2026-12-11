@@ -815,6 +815,30 @@ function sendServiceText(kind, s, message) {
   }).catch((e) => console.error("Service text failed", e));
 }
 
+// "Your part is in" text for a received parts order. Sent through the service texts workflow as a "custom" text,
+// so the shop sees the exact words before it goes. Accessories have no "notified" column: the note records it.
+const PART_TOLD_RE = /CUSTOMER (TEXTED|TOLD): PART ARRIVED/i;
+function partTold(a) { return PART_TOLD_RE.test(String((a && a.notes) || "")); }
+function partToldNote(a, how) { const d = new Date(); return [String(a.notes || "").trim(), "CUSTOMER " + how + ": PART ARRIVED " + d.getDate() + "/" + (d.getMonth() + 1) + "/" + d.getFullYear()].filter(Boolean).join(" | "); }
+function partShips(a) { return /SHIP TO:/i.test(String(a.notes || "")); }
+// Parts a workshop job is waiting on are told through the job instead (Parts arrived), so they get no part text.
+let WAITED_PART_IDS = new Set();
+function partTitle(a) {
+  return String(a.type || "").replace(/[^\p{L}\p{N} .'\/+&-]/gu, " ").trim().split(/\s+/).filter(Boolean)
+    .map((w) => (w.length <= 2 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())).join(" ");
+}
+// The customer's received, untold parts that travel together (same customer and phone), so one text covers them.
+function partBundle(a, accessories) {
+  const key = (x) => String(x.customer || "").trim().toUpperCase() + "|" + String(x.phone || "").replace(/\D/g, "");
+  return (accessories || []).filter((x) => x.id === a.id || (!x.archived && isHere(x.status) && !partTold(x) && !WAITED_PART_IDS.has(x.id) && key(x) === key(a)));
+}
+function partArrivedText(a, list) {
+  const names = (list && list.length ? list : [a]).map(partTitle).filter(Boolean);
+  const what = names.length === 0 ? "order" : names.length <= 3 ? "order (" + names.join(", ") + ")" : "order (" + names.slice(0, 3).join(", ") + " and more)";
+  const first = String(a.customer || "").trim() ? niceFirst(a.customer) : "there";
+  return tidyCustomText("Hey " + first + ", your " + what + " has arrived at Rodi Electric" + (partShips(a) ? " and we'll send it out to you shortly." : " and is ready for pick up.") + " Cheers, Rodi crew.");
+}
+
 // On a customer's order: say which stock order their bike is coming from, so it is counted once.
 function StockLink({ form, onChange }) {
   const orders = React.useContext(AppCtx).records.orders;
@@ -1770,6 +1794,7 @@ function orderStep(o, kind) {
   if (!o.customer) return null; // shop stock stays in the list as inventory
   const who = niceFirst(o.customer);
   if (kind === "order" && !o.notified) return { act: "notify", urgent: true, label: o.phone ? "Text customer" : "Mark customer told", why: "Ready, but " + who + " has not been told." };
+  if (kind === "accessory" && !partTold(o) && !WAITED_PART_IDS.has(o.id)) return { act: "notify", urgent: true, label: auMobile(o.phone) ? "Text customer" : "Mark customer told", why: "Arrived, but " + who + " has not been told.", alt: auMobile(o.phone) ? { act: "told", label: "Already told" } : null };
   return { act: "archive", label: kind === "order" && o.fulfillment === "Delivery" ? "Delivered" : "Collected", why: kind === "order" && o.fulfillment === "Delivery" ? "Waiting to be delivered to " + who + "." : "Waiting for " + who + " to collect." };
 }
 // Hotel rentals. Old bookings (before today, no stage recorded) go straight to the deposit step.
@@ -2519,10 +2544,10 @@ function TrackingSheet({ record, onSave, onClose }) {
   );
 }
 // Sending the "ready for pick up" text is a real SMS, so it always asks first.
-function NotifySheet({ order, onSend, onClose }) {
+function NotifySheet({ order, onSend, onClose, text }) {
   return (
     <FlowSheet testid="notify-sheet" title={"Text " + niceFirst(order.customer) + "?"} sub={<span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}><BrandTag name={order.brand} />{order.type}</span>} onClose={onClose}>
-      <div style={{ fontSize: 14, background: "#F7F5EE", border: "1px solid #E7E4DB", borderRadius: 12, padding: 12 }}>Hey {order.customer || "there"}, your bike is ready for pick up! If you have arranged delivery, we will reach out a day/time that suits. Cheers, Rodi crew.</div>
+      <div style={{ fontSize: 14, background: "#F7F5EE", border: "1px solid #E7E4DB", borderRadius: 12, padding: 12 }}>{text || <>Hey {order.customer || "there"}, your bike is ready for pick up! If you have arranged delivery, we will reach out a day/time that suits. Cheers, Rodi crew.</>}</div>
       <div style={{ fontSize: 13, color: "#5A5D64" }}>This sends a real text to {order.phone} straight away.</div>
       <div style={{ display: "flex", gap: 8 }}>
         <button type="button" className="rodi-btn rw-btn accent" data-testid="notify-send" style={{ flex: 1, minHeight: 48 }} onClick={onSend}>Send text</button>
@@ -4367,6 +4392,7 @@ function RodiTracker() {
   userNameRef.current = userName;
   const ordersRef = useRef(orders); ordersRef.current = orders;
   const servicesRef = useRef(services); servicesRef.current = services;
+  WAITED_PART_IDS = new Set(services.filter((x) => !x.archived).map((x) => metaOf(x.notes).wait).filter(Boolean));
   const accessoriesRef = useRef(accessories); accessoriesRef.current = accessories;
   const pricingRef = useRef(pricing); pricingRef.current = pricing;
   const customersRef = useRef(customers); customersRef.current = customers;
@@ -4713,11 +4739,17 @@ function RodiTracker() {
     const name = [t.brand, t.type].filter(Boolean).join(" ") || "Order";
     if (act === "advance") { const next = nextStatus(t.status, STATUS_LISTS[table]); advanceStatus(table, t.id); stepDone(table, t, name + " marked " + String(next || "").toLowerCase() + "."); }
     else if (act === "assembled") { patchRecord("orders", t.id, { assemblyStatus: "Assembled" }, "edited", "marked assembled"); stepDone("orders", t, name + " marked assembled."); }
+    else if (table === "accessories" && (act === "notify" || act === "told")) {
+      const list = partBundle(t, accessoriesRef.current);
+      if (act === "notify" && auMobile(t.phone)) { setFlow({ type: "notifypart", id: t.id }); return; }
+      list.forEach((x) => patchRecord("accessories", x.id, { notes: partToldNote(x, "TOLD") }, "edited", "customer told the part has arrived"));
+      stepDone("accessories", t, niceFirst(t.customer) + " marked as told.");
+    }
     else if (act === "notify") { if (t.phone) setFlow({ type: "notify", id: t.id }); else { patchRecord("orders", t.id, { notified: true }, "edited", "customer told the bike is ready"); stepDone("orders", t, niceFirst(t.customer) + " marked as told."); } }
     else if (act === "archive") toggleArchive(table, t.id);
   }, []);
   const flowTrack = flow && flow.type === "tracking" ? (flow.table === "accessories" ? accessories : orders).find((r) => r.id === flow.id) : null;
-  const flowService = flow && flow.type !== "notify" && flow.type !== "allocate" && flow.type !== "tracking" && flow.type !== "webstock" ? services.find((r) => r.id === flow.id) : null;
+  const flowService = flow && flow.type !== "notify" && flow.type !== "notifypart" && flow.type !== "allocate" && flow.type !== "tracking" && flow.type !== "webstock" ? services.find((r) => r.id === flow.id) : null;
   // ---- web orders
   const patchWebOrder = async (id, fields) => {
     setWebOrders((prev) => prev.map((w) => (w.id === id ? { ...w, ...fields } : w)));
@@ -4792,6 +4824,8 @@ function RodiTracker() {
   const flowWebLine = flowWeb ? (flowWeb.items || []).find((l) => l.id === flow.line) : null;
   const flowStock = flow && flow.type === "allocate" ? orders.find((r) => r.id === flow.id) : null;
   const flowOrder = flow && flow.type === "notify" ? orders.find((r) => r.id === flow.id) : null;
+  const flowPart = flow && flow.type === "notifypart" ? accessories.find((r) => r.id === flow.id) : null;
+  const flowPartList = flowPart ? partBundle(flowPart, accessories) : [];
 
   const STATUS_LISTS = { orders: ORDER_STATUSES, services: SERVICE_STATUSES, accessories: ACCESSORY_STATUSES };
   const setStatus = useCallback((table, id, status) => {
@@ -5315,6 +5349,14 @@ function RodiTracker() {
           if (v.tracking === (flowTrack.tracking || "") && v.eta === (flowTrack.eta || "")) return;
           patchRecord(table, flowTrack.id, { tracking: v.tracking, eta: v.eta }, "edited", "tracking and ETA updated");
           setToast({ id: uid(), text: "Tracking saved." });
+        }} />
+      )}
+      {flowPart && (
+        <NotifySheet order={flowPart} text={partArrivedText(flowPart, flowPartList)} onClose={() => setFlow(null)} onSend={() => {
+          setFlow(null);
+          sendServiceText("custom", { customer: flowPart.customer, phone: flowPart.phone }, partArrivedText(flowPart, flowPartList));
+          flowPartList.forEach((x) => patchRecord("accessories", x.id, { notes: partToldNote(x, "TEXTED") }, "edited", "part arrived text sent to customer"));
+          setToast({ id: uid(), text: "Text sent to " + niceFirst(flowPart.customer) + "." });
         }} />
       )}
       {flowOrder && (
